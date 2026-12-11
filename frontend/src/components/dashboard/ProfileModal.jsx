@@ -1,4 +1,5 @@
 import { useState, useRef, useContext } from "react";
+import { API_BASE_URL } from "../../config/api";
 import axios from "axios";
 import { AuthContext } from "../../context/AuthContext";
 
@@ -86,7 +87,7 @@ const ProfileModal = ({ onClose }) => {
     setMsg(null);
     try {
       const { data } = await axios.put(
-        "http://localhost:5003/api/auth/profile/picture",
+        `${API_BASE_URL}/api/auth/profile/picture`,
         { profilePicture: compressedData },
         headers()
       );
@@ -120,7 +121,7 @@ const ProfileModal = ({ onClose }) => {
     setMsg(null);
     try {
       const { data } = await axios.put(
-        "http://localhost:5003/api/auth/profile/update",
+        `${API_BASE_URL}/api/auth/profile/update`,
         { name: name.trim(), phone: phone.trim() },
         headers()
       );

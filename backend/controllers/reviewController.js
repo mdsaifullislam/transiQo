@@ -1,6 +1,7 @@
 const Review = require("../models/Review");
 const Ride = require("../models/Ride");
 const Rider = require("../models/Rider");
+const { parsePagination } = require("../utils/pagination");
 
 // @desc    Create a new review
 // @route   POST /api/reviews
@@ -69,11 +70,14 @@ const getMyReviews = async (req, res) => {
         ? { rider: req.user._id, reviewBy: "user" }
         : { user: req.user._id, reviewBy: "user" };
 
+    const { limit, skip } = parsePagination(req);
     const reviews = await Review.find(query)
       .populate("ride", "pickupLocation dropoffLocation fare createdAt")
       .populate("user", "name email")
       .populate("rider", "name email")
-      .sort({ createdAt: -1 });
+      .sort({ createdAt: -1 })
+      .skip(skip)
+      .limit(limit);
 
     res.json(reviews);
   } catch (error) {

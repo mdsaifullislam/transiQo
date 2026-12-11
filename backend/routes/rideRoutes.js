@@ -7,8 +7,10 @@ const {
   getReceipt,
 } = require("../controllers/rideController");
 const { protect, rider } = require("../middleware/authMiddleware");
+const sanitizeInput = require("../middleware/sanitizeInput");
 
 const router = express.Router();
+router.use(sanitizeInput);
 
 router.post("/request", protect, requestRide);
 router.get("/:id/receipt", protect, getReceipt);

@@ -13,11 +13,12 @@ const {
   updateRider,
 } = require("../controllers/adminController");
 const { protect, admin } = require("../middleware/authMiddleware");
+const sanitizeInput = require("../middleware/sanitizeInput");
 
 const router = express.Router();
 
 // Secure all admin routes with authentication and checking role is 'admin'
-router.use(protect, admin);
+router.use(sanitizeInput, protect, admin);
 
 router.get("/stats", getAdminStats);
 router.get("/users", getUsers);

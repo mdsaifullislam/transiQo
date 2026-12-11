@@ -1,4 +1,5 @@
 import React, { useEffect, useState, useRef } from "react";
+import { API_BASE_URL } from "../config/api";
 import axios from "axios";
 import html2pdf from "html2pdf.js";
 
@@ -18,7 +19,7 @@ const ReceiptModal = ({ rideId, autoAction, onClose }) => {
       setLoading(true);
       try {
         const { data } = await axios.get(
-          `http://localhost:5003/api/rides/${rideId}/receipt`,
+          `${API_BASE_URL}/api/rides/${rideId}/receipt`,
           { headers: { Authorization: `Bearer ${token()}` } },
         );
         // Ensure fareBreakdown is dynamically populated if backend hasn't been restarted

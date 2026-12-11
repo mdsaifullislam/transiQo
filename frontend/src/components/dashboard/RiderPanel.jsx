@@ -1,4 +1,5 @@
 import { useState, useEffect } from "react";
+import { API_BASE_URL } from "../../config/api";
 import axios from "axios";
 import RideMap from "../Map/RideMap";
 
@@ -40,7 +41,7 @@ const RiderPanel = ({
     if (tab === "reviews") {
       setReviewsLoading(true);
       axios
-        .get("http://localhost:5003/api/reviews/my", authHeaders())
+        .get(`${API_BASE_URL}/api/reviews/my`, authHeaders())
         .then(({ data }) => setReviews(data))
         .catch(() => setReviews([]))
         .finally(() => setReviewsLoading(false));
