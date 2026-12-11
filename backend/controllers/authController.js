@@ -4,16 +4,52 @@ const generateToken = require("../utils/generateToken");
 
 const DEFAULT_AVATAR = 'data:image/svg+xml;utf8,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%20100%20100%22%3E%3Crect%20width%3D%22100%22%20height%3D%22100%22%20fill%3D%22%233b82f6%22%2F%3E%3Cpath%20d%3D%22M50%2055c-11%200-30%206-30%2018v7h60v-7c0-12-19-18-30-18zm0-10c8.28%200%2015-6.72%2015-15S58.28%2015%2050%2015%2035%2021.72%2035%2030s6.72%2015%2015%2015z%22%20fill%3D%22%23ffffff%22%2F%3E%3C%2Fsvg%3E';
 
+// Registration input validation (#5): previously any email/password/
+// phone shape was accepted and the same email could be registered as
+// both a user and a rider. Emails are normalised to lowercase so
+// case variants cannot create duplicate accounts either.
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const validateRegistration = (body, { phoneRequired = false } = {}) => {
+  const { name, email, password, phone } = body || {};
+  if (typeof name !== "string" || name.trim().length < 2 || name.trim().length > 100) {
+    return { error: "Name must be between 2 and 100 characters" };
+  }
+  const normalizedEmail = typeof email === "string" ? email.trim().toLowerCase() : "";
+  if (!EMAIL_RE.test(normalizedEmail) || normalizedEmail.length > 254) {
+    return { error: "A valid email address is required" };
+  }
+  if (typeof password !== "string" || password.length < 8 || password.length > 128) {
+    return { error: "Password must be between 8 and 128 characters" };
+  }
+  const normalizedPhone = typeof phone === "string" ? phone.replace(/[\s-]/g, "") : "";
+  if ((phoneRequired || normalizedPhone) && !/^\+?\d{7,15}$/.test(normalizedPhone)) {
+    return { error: "A valid phone number is required" };
+  }
+  return { name: name.trim(), email: normalizedEmail, password, phone: normalizedPhone || undefined };
+};
+// Case-insensitive match so accounts registered before email
+// normalisation (mixed-case stored email) still log in / are detected.
+const emailQuery = (email) => ({
+  email: new RegExp(`^${email.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`, "i"),
+});
+const emailTaken = async (email) =>
+  Boolean(
+    (await User.findOne(emailQuery(email))) ||
+      (await Rider.findOne(emailQuery(email))),
+  );
+
 // @desc    Register a new user
 // @route   POST /api/auth/register/user
 // @access  Public
 const registerUser = async (req, res) => {
-  const { name, email, password, phone } = req.body;
+  const validated = validateRegistration(req.body);
+  if (validated.error) {
+    return res.status(400).json({ message: validated.error });
+  }
+  const { name, email, password, phone } = validated;
 
-  const userExists = await User.findOne({ email });
-
-  if (userExists) {
-    return res.status(400).json({ message: "User already exists" });
+  if (await emailTaken(email)) {
+    return res.status(400).json({ message: "An account with this email already exists" });
   }
 
   const user = await User.create({
@@ -42,12 +78,15 @@ const registerUser = async (req, res) => {
 // @route   POST /api/auth/register/rider
 // @access  Public
 const registerRider = async (req, res) => {
-  const { name, email, password, phone, vehicle } = req.body;
+  const validated = validateRegistration(req.body, { phoneRequired: true });
+  if (validated.error) {
+    return res.status(400).json({ message: validated.error });
+  }
+  const { name, email, password, phone } = validated;
+  const { vehicle } = req.body;
 
-  const riderExists = await Rider.findOne({ email });
-
-  if (riderExists) {
-    return res.status(400).json({ message: "Rider already exists" });
+  if (await emailTaken(email)) {
+    return res.status(400).json({ message: "An account with this email already exists" });
   }
 
   const rider = await Rider.create({
@@ -78,10 +117,14 @@ const registerRider = async (req, res) => {
 // @route   POST /api/auth/login
 // @access  Public
 const login = async (req, res) => {
-  const { email, password, type } = req.body; // type can be 'user' or 'rider'
+  const { password, type } = req.body || {}; // type can be 'user' or 'rider'
+  const email = typeof req.body?.email === "string" ? req.body.email.trim().toLowerCase() : "";
+  if (!email || typeof password !== "string" || !password) {
+    return res.status(401).json({ message: "Invalid email or password" });
+  }
 
   if (type === "rider") {
-    const rider = await Rider.findOne({ email });
+    const rider = await Rider.findOne(emailQuery(email));
 
     if (rider && rider.isBlocked) {
       return res.status(403).json({ message: "Your account is blocked. Please contact support." });
@@ -120,7 +163,7 @@ const login = async (req, res) => {
       res.status(401).json({ message: "Invalid email or password" });
     }
   } else {
-    const user = await User.findOne({ email });
+    const user = await User.findOne(emailQuery(email));
 
     if (user && user.isBlocked) {
       return res.status(403).json({ message: "Your account is blocked. Please contact support." });

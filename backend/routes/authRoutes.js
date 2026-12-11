@@ -10,12 +10,13 @@ const {
   getRiderById,
 } = require("../controllers/authController");
 const { protect, rider } = require("../middleware/authMiddleware");
+const { loginLimiter, registerLimiter } = require("../middleware/rateLimit");
 
 const router = express.Router();
 
-router.post("/register/user", registerUser);
-router.post("/register/rider", registerRider);
-router.post("/login", login);
+router.post("/register/user", registerLimiter, registerUser);
+router.post("/register/rider", registerLimiter, registerRider);
+router.post("/login", loginLimiter, login);
 router.get("/profile", protect, getProfile);
 router.get("/rider/:id", protect, getRiderById);
 router.put("/rider/status", protect, rider, updateRiderStatus);

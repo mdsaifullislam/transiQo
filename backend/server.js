@@ -12,18 +12,27 @@ dotenv.config();
 // Connect to database
 connectDB().then(async () => {
   try {
-    const User = require("./models/User");
-    const adminExists = await User.findOne({ email: "admin@transiqo.com" });
-    if (!adminExists) {
-      const admin = new User({
-        name: "transiQo Administrator",
-        email: "admin@transiqo.com",
-        password: "admin123",
-        role: "admin",
-        phone: "1234567890",
-      });
-      await admin.save();
-      console.log("Admin account auto-seeded: admin@transiqo.com / admin123");
+    // Admin seeding is opt-in only (#5): set SEED_ADMIN=true and a
+    // strong ADMIN_PASSWORD (min 10 chars, ADMIN_EMAIL optional) in
+    // backend/.env. There is deliberately no default/published admin
+    // password, and deleting the admin no longer recreates a known
+    // credential on restart. Rotate any previously seeded admin.
+    if (process.env.SEED_ADMIN === "true") {
+      const User = require("./models/User");
+      const email = (process.env.ADMIN_EMAIL || "admin@transiqo.com").trim().toLowerCase();
+      const password = process.env.ADMIN_PASSWORD;
+      if (!password || password.length < 10) {
+        console.error("SEED_ADMIN=true but ADMIN_PASSWORD is missing or under 10 characters; skipping admin seed.");
+      } else if (!(await User.findOne({ email }))) {
+        await new User({
+          name: "transiQo Administrator",
+          email,
+          password,
+          role: "admin",
+          phone: process.env.ADMIN_PHONE || "1234567890",
+        }).save();
+        console.log(`Admin account seeded for ${email} (password from ADMIN_PASSWORD env).`);
+      }
     }
 
     // Auto-approve existing riders
