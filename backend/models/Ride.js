@@ -46,6 +46,19 @@ const rideSchema = new mongoose.Schema(
       enum: ['pending', 'completed', 'failed'],
       default: 'pending',
     },
+    fareBreakdown: {
+      baseFare: { type: Number },
+      distanceCharge: { type: Number },
+      timeCharge: { type: Number },
+      surgeCharge: { type: Number, default: 0 },
+      total: { type: Number },
+    },
+    transactionId: {
+      type: String,
+    },
+    receiptGeneratedAt: {
+      type: Date,
+    },
     paymentMethod: {
       type: String,
       enum: ['cash', 'card'],

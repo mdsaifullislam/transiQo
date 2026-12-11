@@ -29,12 +29,13 @@ const getAdminStats = async (req, res) => {
               else: "$status"
             }
           },
-          fare: 1
+          fare: 1,
+          paymentStatus: 1
         }
       },
       {
         $group: {
-          _id: "$status",
+          _id: { status: "$status", paymentStatus: "$paymentStatus" },
           count: { $sum: 1 },
           totalFare: { $sum: "$fare" },
         },
@@ -52,10 +53,12 @@ const getAdminStats = async (req, res) => {
 
     let totalEarnings = 0;
     ridesByStatus.forEach((item) => {
-      if (statusBreakdown[item._id] !== undefined) {
-        statusBreakdown[item._id] = item.count;
+      const status = item._id.status;
+      if (statusBreakdown[status] !== undefined) {
+        statusBreakdown[status] += item.count;
       }
-      if (item._id === "completed" || item._id === "started") {
+      // Revenue counts only rides that are completed AND paid.
+      if (status === "completed" && item._id.paymentStatus === "completed") {
         totalEarnings += item.totalFare;
       }
     });
@@ -88,7 +91,12 @@ const getAdminStats = async (req, res) => {
           revenue: {
             $sum: {
               $cond: [
-                { $in: ["$status", ["completed", "started"]] },
+                {
+                  $and: [
+                    { $eq: ["$status", "completed"] },
+                    { $eq: ["$paymentStatus", "completed"] },
+                  ],
+                },
                 "$fare",
                 0,
               ],
@@ -134,7 +142,12 @@ const getAdminStats = async (req, res) => {
           revenue: {
             $sum: {
               $cond: [
-                { $in: ["$status", ["completed", "started"]] },
+                {
+                  $and: [
+                    { $eq: ["$status", "completed"] },
+                    { $eq: ["$paymentStatus", "completed"] },
+                  ],
+                },
                 "$fare",
                 0,
               ],
@@ -164,7 +177,7 @@ const getAdminStats = async (req, res) => {
 
     // 2. Top Performing Drivers (Riders) by completed ride earnings
     const topRidersRaw = await Ride.aggregate([
-      { $match: { status: "completed" } },
+      { $match: { status: "completed", paymentStatus: "completed" } },
       {
         $group: {
           _id: "$rider",
@@ -206,7 +219,7 @@ const getAdminStats = async (req, res) => {
 
     // 3. Payment Method breakdown
     const paymentBreakdownRaw = await Ride.aggregate([
-      { $match: { status: "completed" } },
+      { $match: { status: "completed", paymentStatus: "completed" } },
       {
         $group: {
           _id: "$paymentMethod",

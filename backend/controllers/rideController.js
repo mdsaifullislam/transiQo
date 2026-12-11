@@ -1,42 +1,53 @@
+const mongoose = require("mongoose");
 const Ride = require("../models/Ride");
 const Rider = require("../models/Rider");
+const { calculateFare } = require("../utils/fareCalculator");
+
+const MAX_DISTANCE_KM = 500;
+const MAX_DURATION_MIN = 24 * 60;
+
+const isValidLocation = (loc) =>
+  loc &&
+  Number.isFinite(Number(loc.lat)) &&
+  Number.isFinite(Number(loc.lng)) &&
+  Math.abs(Number(loc.lat)) <= 90 &&
+  Math.abs(Number(loc.lng)) <= 180;
 
 // @desc    Request a new ride
 // @route   POST /api/rides/request
-// @access  Private (User only)
+// @access  Private (passenger only)
+// Fare is always computed server-side from distance/duration; any
+// client-sent fare is ignored.
 const requestRide = async (req, res) => {
-  const { pickupLocation, dropoffLocation, distance, duration, fare } =
-    req.body;
+  if (req.user.role === "rider") {
+    return res.status(403).json({ message: "Riders cannot request rides" });
+  }
+  const { pickupLocation, dropoffLocation } = req.body || {};
+  const distance = Number(req.body?.distance);
+  const duration = Number(req.body?.duration ?? 0);
 
-  if (!pickupLocation || !dropoffLocation || !distance || !fare) {
-    return res.status(400).json({ message: "Please provide all ride details" });
+  if (!isValidLocation(pickupLocation) || !isValidLocation(dropoffLocation)) {
+    return res.status(400).json({ message: "Valid pickup and dropoff locations are required" });
+  }
+  if (!Number.isFinite(distance) || distance <= 0 || distance > MAX_DISTANCE_KM) {
+    return res.status(400).json({ message: "Invalid distance" });
+  }
+  if (!Number.isFinite(duration) || duration < 0 || duration > MAX_DURATION_MIN) {
+    return res.status(400).json({ message: "Invalid duration" });
   }
 
   try {
-    const baseFare = 200;
-    const distanceCharge = distance * 21;
-    const timeCharge = (duration || 0) * 3;
-    const calculatedTotal = baseFare + distanceCharge + timeCharge;
-    const surgeCharge = fare > calculatedTotal ? fare - calculatedTotal : 0;
-
+    const fareBreakdown = calculateFare(distance, duration);
     const ride = await Ride.create({
       user: req.user._id,
       pickupLocation,
       dropoffLocation,
       distance,
       duration,
-      fare,
-      fareBreakdown: {
-        baseFare,
-        distanceCharge,
-        timeCharge,
-        surgeCharge,
-      },
+      fare: fareBreakdown.total,
+      fareBreakdown,
       status: "requested",
     });
-
-    // Here we will emit socket event to broadcast the ride to nearby riders later
-
     res.status(201).json(ride);
   } catch (error) {
     console.error(error);
@@ -65,83 +76,162 @@ const getRideHistory = async (req, res) => {
   }
 };
 
-// @desc    Update ride status (accept, start, complete)
-// @route   PUT /api/rides/:id/status
-// @access  Private (Rider only for most)
-const updateRideStatus = async (req, res) => {
-  const { status } = req.body;
-  const ride = await Ride.findById(req.params.id);
+// Allowed transitions and who may perform them. Every transition is
+// applied with a conditional findOneAndUpdate so concurrent requests
+// cannot both win (e.g. two riders accepting the same ride).
+//   accepted:  any approved rider, from requested (claims the ride)
+//   arrived:   assigned rider, from accepted
+//   started:   assigned rider, from accepted/arrived
+//   completed: assigned rider, from started
+//   cancelled: passenger owner or assigned rider (or admin),
+//              from requested/accepted/arrived
+const TRANSITIONS = {
+  accepted: { from: ["requested"] },
+  arrived: { from: ["accepted"] },
+  started: { from: ["accepted", "arrived"] },
+  completed: { from: ["started"] },
+  cancelled: { from: ["requested", "accepted", "arrived"] },
+};
 
-  if (!ride) {
-    return res.status(404).json({ message: "Ride not found" });
+// @desc    Update ride status (accept, arrive, start, complete, cancel)
+// @route   PUT /api/rides/:id/status
+// @access  Private (party to the ride only)
+const updateRideStatus = async (req, res) => {
+  const { status } = req.body || {};
+  if (!TRANSITIONS[status] || !mongoose.isValidObjectId(req.params.id)) {
+    return res.status(400).json({ message: "Invalid status transition" });
   }
 
   try {
-    // If a rider is accepting the ride, bind the rider ID to the ride
-    if (status === "accepted") {
-      if (ride.status !== "requested") {
-        return res.status(400).json({ message: "Ride is no longer available" });
-      }
-      ride.rider = req.user._id;
+    const ride = await Ride.findById(req.params.id);
+    if (!ride) {
+      return res.status(404).json({ message: "Ride not found" });
+    }
+
+    const me = String(req.user._id);
+    const isPassenger = String(ride.user) === me;
+    const isAssignedRider = ride.rider && String(ride.rider) === me;
+    const isAdmin = req.user.role === "admin";
+
+    // Ownership/role gate per transition.
+    if (status === "accepted" && req.user.role !== "rider") {
+      return res.status(403).json({ message: "Only riders can accept rides" });
+    }
+    if (["arrived", "started", "completed"].includes(status) && !isAssignedRider) {
+      return res.status(403).json({ message: "Only the assigned rider can update this ride" });
+    }
+    if (status === "cancelled" && !isPassenger && !isAssignedRider && !isAdmin) {
+      return res.status(403).json({ message: "Only the passenger or assigned rider can cancel this ride" });
+    }
+    if (!TRANSITIONS[status].from.includes(ride.status)) {
+      return res.status(409).json({
+        message:
+          status === "accepted"
+            ? "Ride is no longer available"
+            : `Ride cannot move from ${ride.status} to ${status}`,
+      });
+    }
+
+    const update = { status };
+    if (status === "accepted") update.rider = req.user._id;
+    if (status === "started") update.startedAt = Date.now();
+
+    // Atomic claim: only succeeds if the ride is still in a valid
+    // source state (and, for rider transitions, still assigned to me).
+    const filter = { _id: ride._id, status: { $in: TRANSITIONS[status].from } };
+    if (["arrived", "started", "completed"].includes(status)) {
+      filter.rider = req.user._id;
+    }
+    const updatedRide = await Ride.findOneAndUpdate(
+      filter,
+      { $set: update },
+      { new: true },
+    );
+    if (!updatedRide) {
+      return res.status(409).json({ message: "Ride state changed; please refresh" });
     }
 
     if (status === "cancelled") {
-      if (ride.status !== "requested" && ride.status !== "accepted") {
-        return res.status(400).json({ message: "Ride cannot be cancelled at this stage" });
-      }
       const io = req.app.get("socketio");
       if (io) {
         io.to("riders").emit("removeRideRequest", { rideId: String(ride._id) });
-        if (ride.rider) {
+        if (ride.rider && !isAssignedRider) {
           io.to(String(ride.rider)).emit("rideCancelled", {
             rideId: String(ride._id),
             message: "The passenger has cancelled this ride request.",
           });
         }
+        if (isAssignedRider) {
+          io.to(String(ride.user)).emit("rideCancelled", {
+            rideId: String(ride._id),
+            message: "The rider has cancelled this ride.",
+          });
+        }
       }
     }
 
-    if (status === "started") {
-      ride.startedAt = Date.now();
-    }
-
-    ride.status = status;
-    const updatedRide = await ride.save();
-
     res.json(updatedRide);
   } catch (error) {
+    console.error(error);
     res.status(500).json({ message: "Server Error" });
   }
 };
 
-// @desc    Confirm payment received
+// @desc    Confirm payment received (idempotent)
 // @route   PUT /api/rides/:id/payment
-// @access  Private (Rider only)
+// @access  Private (assigned rider only)
+// Earnings are credited exactly once: the unpaid -> paid transition is
+// claimed atomically and repeat calls return 409 without re-crediting.
 const confirmPayment = async (req, res) => {
-  const ride = await Ride.findById(req.params.id);
-
-  if (!ride) {
-    return res.status(404).json({ message: "Ride not found" });
+  if (!mongoose.isValidObjectId(req.params.id)) {
+    return res.status(400).json({ message: "Invalid ride id" });
+  }
+  const { transactionId } = req.body || {};
+  if (transactionId !== undefined && typeof transactionId !== "string") {
+    return res.status(400).json({ message: "Invalid transactionId" });
   }
 
   try {
-    const { transactionId, fareBreakdown } = req.body || {};
-    ride.paymentStatus = "completed";
-    if (transactionId) ride.transactionId = transactionId;
-    if (fareBreakdown) ride.fareBreakdown = fareBreakdown;
-    if (!ride.receiptGeneratedAt) ride.receiptGeneratedAt = Date.now();
-
-    const updatedRide = await ride.save();
-
-    // Add fare to rider earnings
-    if (ride.rider) {
-      await Rider.findByIdAndUpdate(ride.rider, {
-        $inc: { earnings: ride.fare },
-      });
+    const ride = await Ride.findById(req.params.id);
+    if (!ride) {
+      return res.status(404).json({ message: "Ride not found" });
     }
+    if (!ride.rider || String(ride.rider) !== String(req.user._id)) {
+      return res.status(403).json({ message: "Only the assigned rider can confirm payment" });
+    }
+    if (ride.status !== "completed") {
+      return res.status(409).json({ message: "Ride is not completed yet" });
+    }
+    if (ride.paymentStatus === "completed") {
+      return res.status(409).json({ message: "Payment already confirmed" });
+    }
+
+    const set = { paymentStatus: "completed", receiptGeneratedAt: Date.now() };
+    if (transactionId) set.transactionId = transactionId.slice(0, 128);
+    // fareBreakdown is server-computed at request time; client values
+    // are never accepted here.
+
+    const updatedRide = await Ride.findOneAndUpdate(
+      {
+        _id: ride._id,
+        rider: req.user._id,
+        status: "completed",
+        paymentStatus: { $ne: "completed" },
+      },
+      { $set: set },
+      { new: true },
+    );
+    if (!updatedRide) {
+      return res.status(409).json({ message: "Payment already confirmed" });
+    }
+
+    await Rider.findByIdAndUpdate(ride.rider, {
+      $inc: { earnings: updatedRide.fare },
+    });
 
     res.json(updatedRide);
   } catch (error) {
+    console.error(error);
     res.status(500).json({ message: "Server Error" });
   }
 };
@@ -151,13 +241,15 @@ const confirmPayment = async (req, res) => {
 // @access  Private (user/rider/admin role-based)
 const getReceipt = async (req, res) => {
   try {
+    if (!mongoose.isValidObjectId(req.params.id)) {
+      return res.status(400).json({ message: "Invalid ride id" });
+    }
     const ride = await Ride.findById(req.params.id)
       .populate("user", "name email phone profilePicture")
       .populate("rider", "name email phone vehicle profilePicture rating");
 
     if (!ride) return res.status(404).json({ message: "Ride not found" });
 
-    // Authorization: users can access their rides, riders can access assigned rides, admins can access all
     const requester = req.user;
     if (
       requester.role === "user" &&
@@ -167,26 +259,14 @@ const getReceipt = async (req, res) => {
     }
     if (
       requester.role === "rider" &&
-      ride.rider &&
-      String(ride.rider._id || ride.rider) !== String(requester._id)
+      (!ride.rider || String(ride.rider._id || ride.rider) !== String(requester._id))
     ) {
       return res.status(403).json({ message: "Forbidden" });
     }
 
-    // Build receipt payload
     let fareBreakdown = ride.fareBreakdown;
     if (!fareBreakdown || !fareBreakdown.baseFare) {
-      const baseFare = 200;
-      const distanceCharge = (ride.distance || 0) * 21;
-      const timeCharge = (ride.duration || 0) * 3;
-      const calculatedTotal = baseFare + distanceCharge + timeCharge;
-      const surgeCharge = ride.fare > calculatedTotal ? ride.fare - calculatedTotal : 0;
-      fareBreakdown = {
-        baseFare,
-        distanceCharge,
-        timeCharge,
-        surgeCharge,
-      };
+      fareBreakdown = calculateFare(ride.distance || 0, ride.duration || 0);
     }
 
     const receipt = {
