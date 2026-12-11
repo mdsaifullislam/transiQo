@@ -110,8 +110,13 @@ Create `.env` with the following values:
 ```env
 PORT=5003
 MONGO_URI=mongodb://127.0.0.1:27017/transiqo
-JWT_SECRET=your_strong_jwt_secret_here
+JWT_SECRET=<generate-a-random-secret-at-least-32-characters>
 ```
+
+> `JWT_SECRET` must be a real random secret of at least 32 characters
+> (generate one with `openssl rand -hex 32`). The server refuses to
+> start with a short or placeholder/example value, since a publicly
+> known signing key would let anyone forge login tokens.
 
 Install dependencies and start the server:
 
@@ -209,7 +214,7 @@ The frontend is served by Vite at `http://localhost:5173`.
 |--------------|--------------------------------------------|----------------------------------------------|
 | `PORT`       | Port the backend server listens on         | `5003`                                       |
 | `MONGO_URI`  | MongoDB connection string                  | `mongodb://127.0.0.1:27017/transiqo`         |
-| `JWT_SECRET` | Secret key used to sign JWT tokens         | `your_strong_jwt_secret_here`                |
+| `JWT_SECRET` | Secret key used to sign JWT tokens         | `<generate-a-random-secret-at-least-32-characters>` |
 
 > ⚠️ Never commit your `.env` file. It is listed in `.gitignore`.
 

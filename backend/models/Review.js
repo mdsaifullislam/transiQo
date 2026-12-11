@@ -43,6 +43,8 @@ const reviewSchema = new mongoose.Schema(
 // already exist in the database this index will fail to build until
 // they are removed -- check for duplicates before deploying.
 reviewSchema.index({ ride: 1, reviewBy: 1 }, { unique: true });
+// Supports the rider-rating recompute aggregate ({ rider, reviewBy }).
+reviewSchema.index({ rider: 1, reviewBy: 1 });
 
 const Review = mongoose.model('Review', reviewSchema);
 module.exports = Review;

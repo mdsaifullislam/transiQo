@@ -1,6 +1,7 @@
 const mongoose = require('mongoose');
 const dotenv = require('dotenv');
 const User = require('../models/User');
+const Rider = require('../models/Rider');
 
 // Load environment variables from backend directory
 dotenv.config({ path: __dirname + '/../.env' });
@@ -26,10 +27,32 @@ const seedAdmin = async () => {
     await mongoose.connect(process.env.MONGO_URI);
     console.log('MongoDB Connected for Seeding...');
 
-    const adminExists = await User.findOne({ email });
-    if (adminExists) {
+    // Case-insensitive so a pre-normalisation mixed-case account is
+    // still detected as a collision instead of duplicated.
+    const emailQuery = {
+      email: new RegExp(`^${email.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i'),
+    };
+    const existingUser = await User.findOne(emailQuery);
+    if (existingUser && existingUser.role === 'admin') {
       console.log('Admin user already exists.');
       process.exit(0);
+    }
+    if (existingUser) {
+      // Never silently no-op, promote, or reset the password of an
+      // existing non-admin account the operator may not own.
+      console.error(
+        `${email} already exists as a non-admin user; NOT seeding, promoting, ` +
+          'or changing its password. Set ADMIN_EMAIL to a fresh address or ' +
+          'promote the account manually.'
+      );
+      process.exit(1);
+    }
+    if (await Rider.findOne(emailQuery)) {
+      console.error(
+        `${email} already exists as a rider; NOT seeding an admin with a ` +
+          'duplicate cross-role email. Set ADMIN_EMAIL to a fresh address.'
+      );
+      process.exit(1);
     }
 
     const admin = new User({

@@ -9,6 +9,17 @@ const Rider = require("./models/Rider");
 // Load env vars
 dotenv.config();
 
+// Fail closed at startup on a missing/short/placeholder JWT_SECRET
+// (e.g. the README example value): a publicly known signing key would
+// let anyone forge tokens, and algorithm pinning cannot help there.
+// Generate one with: openssl rand -hex 32
+try {
+  require("./utils/jwtSecret").assertJwtSecret();
+} catch (err) {
+  console.error(`Refusing to start: ${err.message}`);
+  process.exit(1);
+}
+
 // Connect to database
 connectDB().then(async () => {
   try {
@@ -21,22 +32,46 @@ connectDB().then(async () => {
       const User = require("./models/User");
       const email = (process.env.ADMIN_EMAIL || "admin@transiqo.com").trim().toLowerCase();
       const password = process.env.ADMIN_PASSWORD;
+      // Case-insensitive so a pre-normalisation mixed-case account is
+      // still detected as a collision instead of duplicated.
+      const emailQuery = {
+        email: new RegExp(`^${email.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`, "i"),
+      };
       if (!password || password.length < 10) {
         console.error("SEED_ADMIN=true but ADMIN_PASSWORD is missing or under 10 characters; skipping admin seed.");
-      } else if (!(await User.findOne({ email }))) {
-        await new User({
-          name: "transiQo Administrator",
-          email,
-          password,
-          role: "admin",
-          phone: process.env.ADMIN_PHONE || "1234567890",
-        }).save();
-        console.log(`Admin account seeded for ${email} (password from ADMIN_PASSWORD env).`);
+      } else {
+        const existingUser = await User.findOne(emailQuery);
+        const existingRider = existingUser ? null : await Rider.findOne(emailQuery);
+        if (existingUser && existingUser.role === "admin") {
+          console.log(`Admin account already exists for ${email}; skipping admin seed.`);
+        } else if (existingUser) {
+          // Never silently no-op, promote, or reset the password of
+          // an existing non-admin account the operator may not own.
+          console.error(
+            `SEED_ADMIN=true but ${email} already exists as a non-admin user; ` +
+              "NOT seeding, promoting, or changing its password. " +
+              "Set ADMIN_EMAIL to a fresh address or promote the account manually."
+          );
+        } else if (existingRider) {
+          console.error(
+            `SEED_ADMIN=true but ${email} already exists as a rider; ` +
+              "NOT seeding an admin with a duplicate cross-role email. " +
+              "Set ADMIN_EMAIL to a fresh address."
+          );
+        } else {
+          await new User({
+            name: "transiQo Administrator",
+            email,
+            password,
+            role: "admin",
+            phone: process.env.ADMIN_PHONE || "1234567890",
+          }).save();
+          console.log(`Admin account seeded for ${email} (password from ADMIN_PASSWORD env).`);
+        }
       }
     }
 
     // Auto-approve existing riders
-    const Rider = require("./models/Rider");
     const result = await Rider.updateMany(
       { isApproved: { $exists: false } },
       { $set: { isApproved: true } }

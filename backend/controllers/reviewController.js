@@ -4,6 +4,57 @@ const Rider = require("../models/Rider");
 
 const MAX_COMMENT_LENGTH = 1000;
 
+// Recompute a rider's stored average rating from their reviews.
+// Best-effort by design (see createReview): the review itself is the
+// source of truth, so a recompute failure must not turn a persisted
+// review into a 500. Recomputes for the same rider are serialised
+// in-process so concurrent reviews cannot interleave aggregate/update
+// and let a stale average overwrite a fresher one; the queue entry is
+// dropped when idle so the map stays bounded by in-flight riders.
+// (Multi-instance deployments can still race across processes — that
+// needs a transaction or shared lock, and the duplicate path below
+// re-runs the recompute so a retry heals a stale rating.)
+const ratingRecomputeQueues = new Map(); // riderId -> Promise
+
+const recomputeRiderRating = (riderId) => {
+  const key = String(riderId);
+  const run = async () => {
+    const [stats] = await Review.aggregate([
+      { $match: { rider: riderId, reviewBy: "user" } },
+      { $group: { _id: null, average: { $avg: "$rating" } } },
+    ]);
+    const averageRating = stats ? stats.average : 5;
+    await Rider.findByIdAndUpdate(
+      riderId,
+      { rating: Number(averageRating.toFixed(1)) },
+      { new: true },
+    );
+  };
+  const queued = (ratingRecomputeQueues.get(key) || Promise.resolve())
+    .catch(() => {})
+    .then(run);
+  ratingRecomputeQueues.set(key, queued);
+  const cleanup = () => {
+    if (ratingRecomputeQueues.get(key) === queued) {
+      ratingRecomputeQueues.delete(key);
+    }
+  };
+  queued.then(cleanup, cleanup);
+  return queued;
+};
+
+// Heal-on-duplicate: if an earlier recompute failed after the review
+// was persisted, a retry (which 409s) re-runs it instead of leaving
+// the rider's rating stale forever. Never masks the 409.
+const healRiderRating = async (ride, reviewBy) => {
+  if (reviewBy !== "user") return;
+  try {
+    await recomputeRiderRating(ride.rider);
+  } catch (err) {
+    console.error("Rider rating recompute failed:", err);
+  }
+};
+
 // @desc    Create a new review
 // @route   POST /api/reviews
 // @access  Private
@@ -79,6 +130,7 @@ const createReview = async (req, res) => {
 
     const existing = await Review.findOne({ ride: ride._id, reviewBy });
     if (existing) {
+      await healRiderRating(ride, reviewBy);
       return res
         .status(409)
         .json({ message: "You have already reviewed this ride" });
@@ -97,6 +149,7 @@ const createReview = async (req, res) => {
     } catch (err) {
       // Unique (ride, reviewBy) index: concurrent duplicate submissions.
       if (err && err.code === 11000) {
+        await healRiderRating(ride, reviewBy);
         return res
           .status(409)
           .json({ message: "You have already reviewed this ride" });
@@ -104,21 +157,15 @@ const createReview = async (req, res) => {
       throw err;
     }
 
+    // The review is persisted at this point, so the client gets 201
+    // even if the derived rider rating cannot be recomputed right
+    // now; the duplicate path above re-runs the recompute on retry.
     if (reviewBy === "user") {
-      const riderRatings = await Review.find({
-        rider: ride.rider,
-        reviewBy: "user",
-      });
-      const averageRating = riderRatings.length
-        ? riderRatings.reduce((acc, item) => acc + item.rating, 0) /
-          riderRatings.length
-        : 5;
-
-      await Rider.findByIdAndUpdate(
-        ride.rider,
-        { rating: Number(averageRating.toFixed(1)) },
-        { new: true },
-      );
+      try {
+        await recomputeRiderRating(ride.rider);
+      } catch (err) {
+        console.error("Rider rating recompute failed:", err);
+      }
     }
     return res.status(201).json(review);
   } catch (error) {

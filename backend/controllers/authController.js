@@ -119,7 +119,17 @@ const registerRider = async (req, res) => {
 const login = async (req, res) => {
   const { password, type } = req.body || {}; // type can be 'user' or 'rider'
   const email = typeof req.body?.email === "string" ? req.body.email.trim().toLowerCase() : "";
-  if (!email || typeof password !== "string" || !password) {
+  // Generous caps (registration is stricter) so an oversized body
+  // cannot make the email regex query or bcrypt.compare artificially
+  // expensive, without locking out legacy accounts. Generic 401, so
+  // the cap is not an oracle.
+  if (
+    !email ||
+    email.length > 254 ||
+    typeof password !== "string" ||
+    !password ||
+    password.length > 1024
+  ) {
     return res.status(401).json({ message: "Invalid email or password" });
   }
 
