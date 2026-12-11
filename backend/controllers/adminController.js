@@ -2,6 +2,7 @@ const User = require("../models/User");
 const Rider = require("../models/Rider");
 const Ride = require("../models/Ride");
 const Review = require("../models/Review");
+const { COMMISSION_RATE } = require("../utils/fareCalculator");
 
 // @desc    Get dashboard statistics for admin panel
 // @route   GET /api/admin/stats
@@ -29,12 +30,13 @@ const getAdminStats = async (req, res) => {
               else: "$status"
             }
           },
-          fare: 1
+          fare: 1,
+          paymentStatus: 1
         }
       },
       {
         $group: {
-          _id: "$status",
+          _id: { status: "$status", paymentStatus: "$paymentStatus" },
           count: { $sum: 1 },
           totalFare: { $sum: "$fare" },
         },
@@ -52,15 +54,17 @@ const getAdminStats = async (req, res) => {
 
     let totalEarnings = 0;
     ridesByStatus.forEach((item) => {
-      if (statusBreakdown[item._id] !== undefined) {
-        statusBreakdown[item._id] = item.count;
+      const status = item._id.status;
+      if (statusBreakdown[status] !== undefined) {
+        statusBreakdown[status] += item.count;
       }
-      if (item._id === "completed" || item._id === "started") {
+      // Revenue counts only rides that are completed AND paid.
+      if (status === "completed" && item._id.paymentStatus === "completed") {
         totalEarnings += item.totalFare;
       }
     });
 
-    const systemRevenue = totalEarnings * 0.25;
+    const systemRevenue = totalEarnings * COMMISSION_RATE;
 
     // Average rating of riders
     const ridersList = await Rider.find({}, "rating");
@@ -88,7 +92,12 @@ const getAdminStats = async (req, res) => {
           revenue: {
             $sum: {
               $cond: [
-                { $in: ["$status", ["completed", "started"]] },
+                {
+                  $and: [
+                    { $eq: ["$status", "completed"] },
+                    { $eq: ["$paymentStatus", "completed"] },
+                  ],
+                },
                 "$fare",
                 0,
               ],
@@ -111,7 +120,7 @@ const getAdminStats = async (req, res) => {
         date: dateStr,
         day: d.toLocaleDateString("en-US", { weekday: "short" }),
         revenue: dayRevenue,
-        systemRevenue: dayRevenue * 0.25,
+        systemRevenue: dayRevenue * COMMISSION_RATE,
         rides: match ? match.ridesCount : 0,
       });
     }
@@ -134,7 +143,12 @@ const getAdminStats = async (req, res) => {
           revenue: {
             $sum: {
               $cond: [
-                { $in: ["$status", ["completed", "started"]] },
+                {
+                  $and: [
+                    { $eq: ["$status", "completed"] },
+                    { $eq: ["$paymentStatus", "completed"] },
+                  ],
+                },
                 "$fare",
                 0,
               ],
@@ -157,19 +171,19 @@ const getAdminStats = async (req, res) => {
         date: monthStr,
         month: d.toLocaleDateString("en-US", { month: "short", year: "2-digit" }),
         revenue: monthRevenue,
-        systemRevenue: monthRevenue * 0.25,
+        systemRevenue: monthRevenue * COMMISSION_RATE,
         rides: match ? match.ridesCount : 0,
       });
     }
 
     // 2. Top Performing Drivers (Riders) by completed ride earnings
     const topRidersRaw = await Ride.aggregate([
-      { $match: { status: "completed" } },
+      { $match: { status: "completed", paymentStatus: "completed" } },
       {
         $group: {
           _id: "$rider",
           ridesCount: { $sum: 1 },
-          earnings: { $sum: "$fare" },
+          earnings: { $sum: { $multiply: ["$fare", 1 - COMMISSION_RATE] } }, // net rider share
         },
       },
       { $sort: { earnings: -1 } },
@@ -206,7 +220,7 @@ const getAdminStats = async (req, res) => {
 
     // 3. Payment Method breakdown
     const paymentBreakdownRaw = await Ride.aggregate([
-      { $match: { status: "completed" } },
+      { $match: { status: "completed", paymentStatus: "completed" } },
       {
         $group: {
           _id: "$paymentMethod",
