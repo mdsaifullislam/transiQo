@@ -2,32 +2,57 @@ const express = require("express");
 const http = require("http");
 const cors = require("cors");
 const dotenv = require("dotenv");
+const jwt = require("jsonwebtoken");
+const mongoose = require("mongoose");
 const { Server } = require("socket.io");
 const connectDB = require("./config/db");
 const Rider = require("./models/Rider");
+const User = require("./models/User");
+const Ride = require("./models/Ride");
 
 // Load env vars
 dotenv.config();
 
+// Allowed browser origins (comma-separated CORS_ORIGINS env var).
+const allowedOrigins = (process.env.CORS_ORIGINS ||
+  "http://localhost:5173,http://127.0.0.1:5173,http://localhost:3000")
+  .split(",")
+  .map((o) => o.trim())
+  .filter(Boolean);
+const corsOptions = {
+  origin: (origin, callback) => {
+    // Non-browser clients (no Origin header) are allowed; browsers
+    // must be on the allowlist.
+    if (!origin || allowedOrigins.includes(origin)) return callback(null, true);
+    return callback(new Error("Origin not allowed by CORS"));
+  },
+};
+
 // Connect to database
 connectDB().then(async () => {
   try {
-    const User = require("./models/User");
-    const adminExists = await User.findOne({ email: "admin@transiqo.com" });
-    if (!adminExists) {
-      const admin = new User({
-        name: "transiQo Administrator",
-        email: "admin@transiqo.com",
-        password: "admin123",
-        role: "admin",
-        phone: "1234567890",
-      });
-      await admin.save();
-      console.log("Admin account auto-seeded: admin@transiqo.com / admin123");
+    // Admin seeding is opt-in only: set SEED_ADMIN=true and a strong
+    // ADMIN_PASSWORD (ADMIN_EMAIL optional) in backend/.env. There is
+    // deliberately no default/published admin password.
+    if (process.env.SEED_ADMIN === "true") {
+      const email = process.env.ADMIN_EMAIL || "admin@transiqo.com";
+      const password = process.env.ADMIN_PASSWORD;
+      if (!password || password.length < 10) {
+        console.error("SEED_ADMIN=true but ADMIN_PASSWORD is missing or under 10 characters; skipping admin seed.");
+      } else if (!(await User.findOne({ email }))) {
+        await new User({
+          name: "transiQo Administrator",
+          email,
+          password,
+          role: "admin",
+          phone: "1234567890",
+        }).save();
+        console.log(`Admin account seeded for ${email} (password from ADMIN_PASSWORD env).`);
+      }
     }
 
-    // Auto-approve existing riders
-    const Rider = require("./models/Rider");
+    // Auto-approve existing riders (legacy migration for riders
+    // created before the approval field existed)
     const result = await Rider.updateMany(
       { isApproved: { $exists: false } },
       { $set: { isApproved: true } }
@@ -45,12 +70,12 @@ const server = http.createServer(app);
 
 // Setup Socket.IO for transiQo real-time requirements
 const io = new Server(server, {
-  cors: { origin: "*", methods: ["GET", "POST"] },
+  cors: { origin: allowedOrigins, methods: ["GET", "POST"] },
 });
 app.set("socketio", io);
 
 // Middleware
-app.use(cors());
+app.use(cors(corsOptions));
 app.use(express.json({ limit: "10mb" }));
 app.use(express.urlencoded({ extended: true, limit: "10mb" }));
 
@@ -70,109 +95,172 @@ app.get("/", (req, res) => {
   res.send("transiQo Backend Server is Running");
 });
 
+// --- Socket.IO authentication -------------------------------------
+// Clients must present their JWT (handshake auth token). Role and
+// approval/blocked state are reloaded from the DB, never trusted
+// from the token alone.
+io.use(async (socket, next) => {
+  try {
+    const token =
+      socket.handshake.auth?.token ||
+      (socket.handshake.headers.authorization || "").replace(/^Bearer\s+/i, "");
+    if (!token) return next(new Error("Authentication required"));
+    const decoded = jwt.verify(token, process.env.JWT_SECRET);
+    const account =
+      decoded.role === "rider"
+        ? await Rider.findById(decoded.id).select("-password")
+        : await User.findById(decoded.id).select("-password");
+    if (!account || account.isBlocked) return next(new Error("Not authorized"));
+    if (decoded.role === "rider" && !account.isApproved) {
+      return next(new Error("Rider registration under review"));
+    }
+    socket.user = {
+      id: String(account._id),
+      role: decoded.role === "rider" ? "rider" : account.role,
+      account,
+    };
+    next();
+  } catch {
+    next(new Error("Authentication failed"));
+  }
+});
+
+// Load a ride and confirm the socket user is a party to it.
+const rideForParty = async (socket, rideId) => {
+  if (!rideId || !mongoose.isValidObjectId(rideId)) return null;
+  const ride = await Ride.findById(rideId);
+  if (!ride) return null;
+  const me = socket.user.id;
+  const isPassenger = String(ride.user) === me;
+  const isRider = ride.rider && String(ride.rider) === me;
+  if (!isPassenger && !isRider && socket.user.role !== "admin") return null;
+  return { ride, isPassenger, isRider };
+};
+
 // Real-time ride updates and broadcasting
 io.on("connection", (socket) => {
-  console.log(`User connected: ${socket.id}`);
+  const me = socket.user.id;
+  // Personal room is joined server-side; clients cannot join others'.
+  socket.join(me);
+  console.log(`User connected: ${socket.id} (${socket.user.role} ${me})`);
 
-  // Join a specific room based on User/Rider ID
-  socket.on("join", (room) => {
-    socket.join(room);
-    console.log(`Socket ${socket.id} joined room ${room}`);
-  });
-
-  // User requests a ride
-  socket.on("rideRequest", (rideDetails) => {
-    console.log("New ride request received, broadcasting to riders...");
-    // Broadcast to a general 'riders' room (we can assume all online riders join this room)
-    io.to("riders").emit("newRideRequest", rideDetails);
-  });
-
-  // Rider accepts a ride
-  socket.on("rideAccepted", async (data) => {
-    const { rideId, userId, riderId, riderInfo } = data;
-
-    let resolvedRiderInfo = riderInfo || {};
-    try {
-      const rider = await Rider.findById(riderId).select(
-        "name phone rating vehicle profilePicture",
-      );
-      if (rider) {
-        resolvedRiderInfo = {
-          name: rider.name,
-          phone: rider.phone || "N/A",
-          rating: rider.rating ?? 5.0,
-          vehicle: rider.vehicle,
-          profilePicture:
-            rider.profilePicture ||
-            "data:image/svg+xml;utf8,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%20100%20100%22%3E%3Crect%20width%3D%22100%22%20height%3D%22100%22%20fill%3D%22%233b82f6%22%2F%3E%3Cpath%20d%3D%22M50%2055c-11%200-30%206-30%2018v7h60v-7c0-12-19-18-30-18zm0-10c8.28%200%2015-6.72%2015-15S58.28%2015%2050%2015%2035%2021.72%2035%2030s6.72%2015%2015%2015z%22%20fill%3D%22%23ffffff%22%2F%3E%3C%2Fsvg%3E",
-        };
+  // Join requests are restricted: own id room, the riders pool
+  // (approved riders only — auth middleware already enforces
+  // approval), or a ride room the user is a party to.
+  socket.on("join", async (room) => {
+    const target = String(room || "");
+    if (target === me) return socket.join(target);
+    if (target === "riders" && socket.user.role === "rider") {
+      // Pool membership requires currently-online (reloaded, not the
+      // handshake snapshot) so offline riders stop receiving
+      // passenger PII broadcasts.
+      const rider = await Rider.findById(me).select("isOnline isBlocked isApproved");
+      if (rider && rider.isOnline && !rider.isBlocked && rider.isApproved) {
+        return socket.join("riders");
       }
-    } catch (err) {
-      console.error("Failed to load rider info for rideAccepted event", err);
+      return;
     }
+    if (await rideForParty(socket, target)) return socket.join(target);
+    // Anything else is silently ignored.
+  });
 
-    // Notify the specific user who requested the ride
-    io.to(userId).emit("rideAccepted", {
-      rideId,
-      riderId,
-      riderInfo: resolvedRiderInfo,
+  socket.on("leave", (room) => {
+    if (String(room || "") === "riders") socket.leave("riders");
+  });
+
+  // Passenger broadcasts their own requested ride to the riders pool.
+  socket.on("rideRequest", async (rideDetails) => {
+    const found = await rideForParty(socket, rideDetails?._id || rideDetails?.id);
+    if (!found || !found.isPassenger || found.ride.status !== "requested") return;
+    const { ride } = found;
+    io.to("riders").emit("newRideRequest", {
+      ...ride.toObject(),
+      userInfo: {
+        name: socket.user.account.name,
+        phone: socket.user.account.phone || "N/A",
+        profilePicture: socket.user.account.profilePicture,
+      },
+    });
+  });
+
+  // Assigned rider notifies the passenger that they accepted.
+  socket.on("rideAccepted", async (data) => {
+    const found = await rideForParty(socket, data?.rideId);
+    if (!found || !found.isRider || !["accepted", "arrived"].includes(found.ride.status)) return;
+    const { ride } = found;
+    const rider = socket.user.account;
+    io.to(String(ride.user)).emit("rideAccepted", {
+      rideId: String(ride._id),
+      riderId: me,
+      riderInfo: {
+        name: rider.name,
+        phone: rider.phone || "N/A",
+        rating: rider.rating ?? 5.0,
+        vehicle: rider.vehicle,
+        profilePicture: rider.profilePicture,
+      },
       message: "A driver is on the way!",
     });
-
-    // Notify all other riders to remove the request from their screens
-    io.to("riders").emit("removeRideRequest", { rideId });
+    io.to("riders").emit("removeRideRequest", { rideId: String(ride._id) });
   });
 
-  // Rider starts the ride
-  socket.on("rideStarted", (data) => {
-    const { rideId, userId, startedAt } = data;
-    io.to(userId).emit("rideStarted", {
-      rideId,
-      startedAt,
+  socket.on("rideStarted", async (data) => {
+    const found = await rideForParty(socket, data?.rideId);
+    if (!found || !found.isRider || found.ride.status !== "started") return;
+    io.to(String(found.ride.user)).emit("rideStarted", {
+      rideId: String(found.ride._id),
+      startedAt: found.ride.startedAt,
       message: "Ride has started!",
     });
   });
 
-  // Rider completes the ride
-  socket.on("rideCompleted", (data) => {
-    const { rideId, userId, fare } = data;
-    io.to(userId).emit("rideCompleted", {
-      rideId,
-      fare,
+  socket.on("rideCompleted", async (data) => {
+    const found = await rideForParty(socket, data?.rideId);
+    if (!found || !found.isRider || found.ride.status !== "completed") return;
+    io.to(String(found.ride.user)).emit("rideCompleted", {
+      rideId: String(found.ride._id),
+      fare: found.ride.fare,
       message: "Ride completed! Waiting for payment.",
     });
   });
 
-  // Rider confirms payment
-  socket.on("paymentConfirmed", (data) => {
-    const { rideId, userId } = data;
-    io.to(userId).emit("paymentConfirmed", {
-      rideId,
+  socket.on("paymentConfirmed", async (data) => {
+    const found = await rideForParty(socket, data?.rideId);
+    if (!found || !found.isRider || found.ride.paymentStatus !== "completed") return;
+    io.to(String(found.ride.user)).emit("paymentConfirmed", {
+      rideId: String(found.ride._id),
       message: "Payment successful!",
     });
   });
 
-  // Ride is cancelled (either before acceptance or after acceptance but before start)
-  socket.on("rideCancelled", (data) => {
-    const { rideId, userId, riderId } = data;
-    console.log(`Ride ${rideId} cancelled by passenger ${userId}`);
-
-    // Notify all riders to remove the request from their pool
-    io.to("riders").emit("removeRideRequest", { rideId });
-
-    // If a rider had accepted, notify that specific rider
-    if (riderId) {
-      io.to(riderId).emit("rideCancelled", {
-        rideId,
+  socket.on("rideCancelled", async (data) => {
+    const found = await rideForParty(socket, data?.rideId);
+    if (!found || found.ride.status !== "cancelled") return;
+    const { ride } = found;
+    io.to("riders").emit("removeRideRequest", { rideId: String(ride._id) });
+    if (ride.rider && !found.isRider) {
+      io.to(String(ride.rider)).emit("rideCancelled", {
+        rideId: String(ride._id),
         message: "The passenger cancelled the ride request.",
+      });
+    }
+    if (found.isRider) {
+      io.to(String(ride.user)).emit("rideCancelled", {
+        rideId: String(ride._id),
+        message: "The rider has cancelled this ride.",
       });
     }
   });
 
-  // Broadcast rider's live location to the specific trip room
-  socket.on("updateLocation", (data) => {
-    const { rideId, location } = data;
-    io.to(rideId).emit("riderLocationUpdated", location);
+  // Assigned rider broadcasts live location to the passenger + ride room.
+  socket.on("updateLocation", async (data) => {
+    const found = await rideForParty(socket, data?.rideId);
+    if (!found || !found.isRider || !["accepted", "arrived", "started"].includes(found.ride.status)) return;
+    const { lat, lng } = data.location || {};
+    if (typeof lat !== "number" || typeof lng !== "number" || !Number.isFinite(lat) || !Number.isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180) return;
+    const location = { lat, lng };
+    io.to(String(found.ride._id)).emit("riderLocationUpdated", location);
+    io.to(String(found.ride.user)).emit("riderLocationUpdated", location);
   });
 
   socket.on("disconnect", () => {

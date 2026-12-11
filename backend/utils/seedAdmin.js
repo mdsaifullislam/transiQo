@@ -15,7 +15,12 @@ const seedAdmin = async () => {
     await mongoose.connect(process.env.MONGO_URI);
     console.log('MongoDB Connected for Seeding...');
 
-    const email = 'admin@transiqo.com';
+    const email = process.env.ADMIN_EMAIL || 'admin@transiqo.com';
+    const password = process.env.ADMIN_PASSWORD;
+    if (!password || password.length < 10) {
+      console.error('Set ADMIN_PASSWORD (min 10 characters) in backend/.env before seeding an admin.');
+      process.exit(1);
+    }
     const adminExists = await User.findOne({ email });
 
     if (adminExists) {
@@ -26,7 +31,7 @@ const seedAdmin = async () => {
     const admin = new User({
       name: 'transiQo Administrator',
       email,
-      password: 'admin123', // Will be hashed automatically by userSchema pre('save') middleware
+      password, // Will be hashed automatically by userSchema pre('save') middleware
       role: 'admin',
       phone: '1234567890',
     });
@@ -34,7 +39,6 @@ const seedAdmin = async () => {
     await admin.save();
     console.log('Admin user created successfully!');
     console.log('Email: admin@transiqo.com');
-    console.log('Password: admin123');
     process.exit(0);
   } catch (error) {
     console.error('Error seeding admin:', error);

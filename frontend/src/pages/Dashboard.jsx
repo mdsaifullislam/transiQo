@@ -70,7 +70,7 @@ const Dashboard = () => {
   // Socket setup
   useEffect(() => {
     if (!user) return;
-    const s = io("http://localhost:5003");
+    const s = io("http://localhost:5003", { auth: { token: token() } });
     setSocket(s);
     s.on("connect", () => {
       s.emit("join", user._id);
@@ -335,7 +335,7 @@ const Dashboard = () => {
       );
       setIsOnline(newStatus);
       if (updateUser) updateUser({ isOnline: newStatus });
-      if (socket && newStatus) socket.emit("join", "riders");
+      if (socket) socket.emit(newStatus ? "join" : "leave", "riders");
       if (!newStatus) setIncomingRequests([]);
     } catch (e) {
       alert("Error: " + (e.response?.data?.message || e.message));

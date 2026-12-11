@@ -167,8 +167,7 @@ const getReceipt = async (req, res) => {
     }
     if (
       requester.role === "rider" &&
-      ride.rider &&
-      String(ride.rider._id || ride.rider) !== String(requester._id)
+      (!ride.rider || String(ride.rider._id || ride.rider) !== String(requester._id))
     ) {
       return res.status(403).json({ message: "Forbidden" });
     }

@@ -122,9 +122,13 @@ node server.js
 
 The backend runs on `http://localhost:5003` by default.
 
-> 🔑 **Auto-seeded Admin Account** — On first startup, an admin account is automatically created:
-> - **Email:** `admin@transiqo.com`
-> - **Password:** `admin123`
+> 🔑 **Admin Account (opt-in)** — No admin is created by default and there is no default password. To seed one on first startup, add to `backend/.env`:
+> ```env
+> SEED_ADMIN=true
+> ADMIN_EMAIL=admin@transiqo.com
+> ADMIN_PASSWORD=<a strong password, min 10 characters>
+> ```
+> Optionally set `CORS_ORIGINS` (comma-separated) for non-localhost frontends; it defaults to localhost dev origins.
 
 ---
 

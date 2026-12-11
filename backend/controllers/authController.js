@@ -83,25 +83,18 @@ const login = async (req, res) => {
   if (type === "rider") {
     const rider = await Rider.findOne({ email });
 
-    if (rider && rider.isBlocked) {
-      return res.status(403).json({ message: "Your account is blocked. Please contact support." });
-    }
-
-    if (rider && !rider.isApproved) {
-      const io = req.app.get("socketio");
-      if (io) {
-        io.to(String(rider._id)).emit("registrationStatus", {
-          status: "pending",
-          message: "Your registration is under review by transiQo."
+    // Password is verified before any account-state is revealed, so
+    // blocked/pending status (and riderId) never leak to callers who
+    // do not know the password.
+    if (rider && (await rider.matchPassword(password))) {
+      if (rider.isBlocked) {
+        return res.status(403).json({ message: "Your account is blocked. Please contact support." });
+      }
+      if (!rider.isApproved) {
+        return res.status(403).json({
+          message: "Your registration is under review by transiQo.",
         });
       }
-      return res.status(403).json({
-        message: "Your registration is under review by transiQo.",
-        riderId: rider._id
-      });
-    }
-
-    if (rider && (await rider.matchPassword(password))) {
       res.json({
         _id: rider._id,
         name: rider.name,
@@ -122,11 +115,10 @@ const login = async (req, res) => {
   } else {
     const user = await User.findOne({ email });
 
-    if (user && user.isBlocked) {
-      return res.status(403).json({ message: "Your account is blocked. Please contact support." });
-    }
-
     if (user && (await user.matchPassword(password))) {
+      if (user.isBlocked) {
+        return res.status(403).json({ message: "Your account is blocked. Please contact support." });
+      }
       res.json({
         _id: user._id,
         name: user.name,
