@@ -1,17 +1,50 @@
 const mongoose = require("mongoose");
 const Ride = require("../models/Ride");
 const Rider = require("../models/Rider");
-const { calculateFare } = require("../utils/fareCalculator");
+const User = require("../models/User");
+const { calculateFare, splitFare } = require("../utils/fareCalculator");
 
 const MAX_DISTANCE_KM = 500;
 const MAX_DURATION_MIN = 24 * 60;
 
 const isValidLocation = (loc) =>
   loc &&
-  Number.isFinite(Number(loc.lat)) &&
-  Number.isFinite(Number(loc.lng)) &&
-  Math.abs(Number(loc.lat)) <= 90 &&
-  Math.abs(Number(loc.lng)) <= 180;
+  typeof loc.lat === "number" &&
+  typeof loc.lng === "number" &&
+  Number.isFinite(loc.lat) &&
+  Number.isFinite(loc.lng) &&
+  Math.abs(loc.lat) <= 90 &&
+  Math.abs(loc.lng) <= 180;
+
+// Straight-line distance between pickup/dropoff, used to cross-check
+// the client-supplied road distance/duration that drive the fare.
+const haversineKm = (a, b) => {
+  const rad = (d) => (d * Math.PI) / 180;
+  const dLat = rad(b.lat - a.lat);
+  const dLng = rad(b.lng - a.lng);
+  const h =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos(rad(a.lat)) * Math.cos(rad(b.lat)) * Math.sin(dLng / 2) ** 2;
+  return 6371 * 2 * Math.asin(Math.sqrt(h));
+};
+
+const ACTIVE_STATUSES = ["requested", "accepted", "arrived", "started"];
+
+// Passengers and riders are separate collections, so one person can
+// hold both accounts. Identity match for self-dealing checks.
+const normEmail = (e) => (typeof e === "string" ? e.trim().toLowerCase() : "");
+const normPhone = (ph) => {
+  let d = typeof ph === "string" ? ph.replace(/\D/g, "") : "";
+  if (d.startsWith("880")) d = d.slice(3);
+  return d;
+};
+const isSamePerson = (a, b) => {
+  if (!a || !b) return false;
+  const email = normEmail(a.email);
+  if (email && email === normEmail(b.email)) return true;
+  const phone = normPhone(a.phone);
+  return Boolean(phone && phone === normPhone(b.phone));
+};
 
 // @desc    Request a new ride
 // @route   POST /api/rides/request
@@ -23,20 +56,35 @@ const requestRide = async (req, res) => {
     return res.status(403).json({ message: "Riders cannot request rides" });
   }
   const { pickupLocation, dropoffLocation } = req.body || {};
-  const distance = Number(req.body?.distance);
-  const duration = Number(req.body?.duration ?? 0);
+  const distance = req.body?.distance;
+  const duration = req.body?.duration ?? 0;
 
   if (!isValidLocation(pickupLocation) || !isValidLocation(dropoffLocation)) {
     return res.status(400).json({ message: "Valid pickup and dropoff locations are required" });
   }
-  if (!Number.isFinite(distance) || distance <= 0 || distance > MAX_DISTANCE_KM) {
+  if (typeof distance !== "number" || !Number.isFinite(distance) || distance <= 0 || distance > MAX_DISTANCE_KM) {
     return res.status(400).json({ message: "Invalid distance" });
   }
-  if (!Number.isFinite(duration) || duration < 0 || duration > MAX_DURATION_MIN) {
+  if (typeof duration !== "number" || !Number.isFinite(duration) || duration < 0 || duration > MAX_DURATION_MIN) {
     return res.status(400).json({ message: "Invalid duration" });
+  }
+  // Cross-check client distance/duration against the coordinates:
+  // road distance cannot be far below straight-line (fare dodging)
+  // or absurdly above it (fare/earnings inflation), and duration
+  // must imply a plausible average speed (5-120 km/h, with slack).
+  const straightKm = haversineKm(pickupLocation, dropoffLocation);
+  if (distance < straightKm * 0.85 || distance > Math.max(straightKm * 3, straightKm + 50)) {
+    return res.status(400).json({ message: "Distance does not match pickup/dropoff locations" });
+  }
+  if (duration < distance * 0.5 || duration > distance * 12 + 30) {
+    return res.status(400).json({ message: "Duration does not match distance" });
   }
 
   try {
+    const existing = await Ride.findOne({ user: req.user._id, status: { $in: ACTIVE_STATUSES } });
+    if (existing) {
+      return res.status(409).json({ message: "You already have an active ride" });
+    }
     const fareBreakdown = calculateFare(distance, duration);
     const ride = await Ride.create({
       user: req.user._id,
@@ -98,7 +146,7 @@ const TRANSITIONS = {
 // @access  Private (party to the ride only)
 const updateRideStatus = async (req, res) => {
   const { status } = req.body || {};
-  if (!TRANSITIONS[status] || !mongoose.isValidObjectId(req.params.id)) {
+  if (typeof status !== "string" || !Object.prototype.hasOwnProperty.call(TRANSITIONS, status) || !mongoose.isValidObjectId(req.params.id)) {
     return res.status(400).json({ message: "Invalid status transition" });
   }
 
@@ -116,6 +164,24 @@ const updateRideStatus = async (req, res) => {
     // Ownership/role gate per transition.
     if (status === "accepted" && req.user.role !== "rider") {
       return res.status(403).json({ message: "Only riders can accept rides" });
+    }
+    if (status === "accepted") {
+      // Self-dealing: rider must not be the passenger (separate
+      // collections, so compare email/phone, not just ids).
+      const passenger = await User.findById(ride.user).select("email phone");
+      if (isSamePerson(req.user, passenger)) {
+        return res.status(403).json({ message: "You cannot accept your own ride request" });
+      }
+      if (!req.user.isOnline) {
+        return res.status(409).json({ message: "Go online before accepting rides" });
+      }
+      const active = await Ride.findOne({
+        rider: req.user._id,
+        status: { $in: ["accepted", "arrived", "started"] },
+      });
+      if (active) {
+        return res.status(409).json({ message: "You already have an active ride" });
+      }
     }
     if (["arrived", "started", "completed"].includes(status) && !isAssignedRider) {
       return res.status(403).json({ message: "Only the assigned rider can update this ride" });
@@ -155,8 +221,8 @@ const updateRideStatus = async (req, res) => {
       const io = req.app.get("socketio");
       if (io) {
         io.to("riders").emit("removeRideRequest", { rideId: String(ride._id) });
-        if (ride.rider && !isAssignedRider) {
-          io.to(String(ride.rider)).emit("rideCancelled", {
+        if (updatedRide.rider && String(updatedRide.rider) !== me) {
+          io.to(String(updatedRide.rider)).emit("rideCancelled", {
             rideId: String(ride._id),
             message: "The passenger has cancelled this ride request.",
           });
@@ -180,15 +246,25 @@ const updateRideStatus = async (req, res) => {
 // @desc    Confirm payment received (idempotent)
 // @route   PUT /api/rides/:id/payment
 // @access  Private (assigned rider only)
-// Earnings are credited exactly once: the unpaid -> paid transition is
-// claimed atomically and repeat calls return 409 without re-crediting.
+// Earnings are credited exactly once: the unpaid -> paid transition
+// is claimed atomically (with earningsCreditPending), repeat calls
+// return 409 without re-crediting, and a retry after a failed credit
+// reconciles the pending credit instead of being stuck at 409.
+// Rider is credited the net share (fare minus platform commission);
+// rider share + system share = fare.
 const confirmPayment = async (req, res) => {
   if (!mongoose.isValidObjectId(req.params.id)) {
     return res.status(400).json({ message: "Invalid ride id" });
   }
-  const { transactionId } = req.body || {};
-  if (transactionId !== undefined && typeof transactionId !== "string") {
+  const { transactionId, paymentMethod } = req.body || {};
+  if (transactionId !== undefined && (typeof transactionId !== "string" || transactionId.length > 128)) {
     return res.status(400).json({ message: "Invalid transactionId" });
+  }
+  if (paymentMethod !== undefined && !["cash", "card"].includes(paymentMethod)) {
+    return res.status(400).json({ message: "Invalid paymentMethod" });
+  }
+  if (paymentMethod === "card" && !transactionId) {
+    return res.status(400).json({ message: "transactionId is required for card payments" });
   }
 
   try {
@@ -196,38 +272,69 @@ const confirmPayment = async (req, res) => {
     if (!ride) {
       return res.status(404).json({ message: "Ride not found" });
     }
-    if (!ride.rider || String(ride.rider) !== String(req.user._id)) {
+    if (req.user.role !== "rider" || !ride.rider || String(ride.rider) !== String(req.user._id)) {
       return res.status(403).json({ message: "Only the assigned rider can confirm payment" });
     }
     if (ride.status !== "completed") {
       return res.status(409).json({ message: "Ride is not completed yet" });
     }
-    if (ride.paymentStatus === "completed") {
-      return res.status(409).json({ message: "Payment already confirmed" });
+    // Self-dealing guard (legacy rides accepted before the accept-time
+    // check): never credit earnings for your own passenger account.
+    const passenger = await User.findById(ride.user).select("email phone");
+    if (isSamePerson(req.user, passenger)) {
+      return res.status(403).json({ message: "You cannot confirm payment for your own ride" });
     }
 
-    const set = { paymentStatus: "completed", receiptGeneratedAt: Date.now() };
-    if (transactionId) set.transactionId = transactionId.slice(0, 128);
-    // fareBreakdown is server-computed at request time; client values
-    // are never accepted here.
+    let updatedRide = ride;
+    if (ride.paymentStatus !== "completed") {
+      const set = {
+        paymentStatus: "completed",
+        receiptGeneratedAt: Date.now(),
+        earningsCreditPending: true,
+      };
+      if (transactionId) set.transactionId = transactionId;
+      if (paymentMethod) set.paymentMethod = paymentMethod;
+      // fareBreakdown is server-computed at request time; client
+      // values are never accepted here.
+      updatedRide = await Ride.findOneAndUpdate(
+        {
+          _id: ride._id,
+          rider: req.user._id,
+          status: "completed",
+          paymentStatus: { $ne: "completed" },
+        },
+        { $set: set },
+        { new: true },
+      );
+      if (!updatedRide) {
+        return res.status(409).json({ message: "Payment already confirmed" });
+      }
+    } else if (!ride.earningsCreditPending || ride.earningsCredited) {
+      return res.status(409).json({ message: "Payment already confirmed" });
+    }
+    // else: paid but credit pending (earlier credit failed) — fall
+    // through and reconcile it now.
 
-    const updatedRide = await Ride.findOneAndUpdate(
-      {
-        _id: ride._id,
-        rider: req.user._id,
-        status: "completed",
-        paymentStatus: { $ne: "completed" },
-      },
-      { $set: set },
+    // Claim the credit exactly once, then apply it. On failure,
+    // restore the pending flag so a retry can reconcile.
+    const creditClaim = await Ride.findOneAndUpdate(
+      { _id: ride._id, earningsCreditPending: true, earningsCredited: { $ne: true } },
+      { $set: { earningsCreditPending: false, earningsCredited: true } },
       { new: true },
     );
-    if (!updatedRide) {
-      return res.status(409).json({ message: "Payment already confirmed" });
+    if (creditClaim) {
+      const { riderShare } = splitFare(creditClaim.fare);
+      try {
+        await Rider.findByIdAndUpdate(ride.rider, { $inc: { earnings: riderShare } });
+      } catch (creditError) {
+        console.error("Earnings credit failed, restoring pending flag:", creditError);
+        await Ride.findByIdAndUpdate(ride._id, {
+          $set: { earningsCreditPending: true, earningsCredited: false },
+        }).catch((e) => console.error("Failed to restore pending flag:", e));
+        return res.status(500).json({ message: "Payment recorded; earnings credit failed, please retry" });
+      }
+      updatedRide = creditClaim;
     }
-
-    await Rider.findByIdAndUpdate(ride.rider, {
-      $inc: { earnings: updatedRide.fare },
-    });
 
     res.json(updatedRide);
   } catch (error) {

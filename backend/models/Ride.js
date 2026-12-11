@@ -59,6 +59,11 @@ const rideSchema = new mongoose.Schema(
     receiptGeneratedAt: {
       type: Date,
     },
+    // Earnings-credit bookkeeping: set atomically with the payment
+    // claim so a failed credit can be reconciled on retry without
+    // double-crediting (legacy paid rides have neither flag).
+    earningsCreditPending: { type: Boolean, default: false },
+    earningsCredited: { type: Boolean, default: false },
     paymentMethod: {
       type: String,
       enum: ['cash', 'card'],

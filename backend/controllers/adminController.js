@@ -2,6 +2,7 @@ const User = require("../models/User");
 const Rider = require("../models/Rider");
 const Ride = require("../models/Ride");
 const Review = require("../models/Review");
+const { COMMISSION_RATE } = require("../utils/fareCalculator");
 
 // @desc    Get dashboard statistics for admin panel
 // @route   GET /api/admin/stats
@@ -63,7 +64,7 @@ const getAdminStats = async (req, res) => {
       }
     });
 
-    const systemRevenue = totalEarnings * 0.25;
+    const systemRevenue = totalEarnings * COMMISSION_RATE;
 
     // Average rating of riders
     const ridersList = await Rider.find({}, "rating");
@@ -119,7 +120,7 @@ const getAdminStats = async (req, res) => {
         date: dateStr,
         day: d.toLocaleDateString("en-US", { weekday: "short" }),
         revenue: dayRevenue,
-        systemRevenue: dayRevenue * 0.25,
+        systemRevenue: dayRevenue * COMMISSION_RATE,
         rides: match ? match.ridesCount : 0,
       });
     }
@@ -170,7 +171,7 @@ const getAdminStats = async (req, res) => {
         date: monthStr,
         month: d.toLocaleDateString("en-US", { month: "short", year: "2-digit" }),
         revenue: monthRevenue,
-        systemRevenue: monthRevenue * 0.25,
+        systemRevenue: monthRevenue * COMMISSION_RATE,
         rides: match ? match.ridesCount : 0,
       });
     }
@@ -182,7 +183,7 @@ const getAdminStats = async (req, res) => {
         $group: {
           _id: "$rider",
           ridesCount: { $sum: 1 },
-          earnings: { $sum: "$fare" },
+          earnings: { $sum: { $multiply: ["$fare", 1 - COMMISSION_RATE] } }, // net rider share
         },
       },
       { $sort: { earnings: -1 } },
