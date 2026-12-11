@@ -70,7 +70,7 @@ const Dashboard = () => {
   // Socket setup
   useEffect(() => {
     if (!user) return;
-    const s = io("http://localhost:5003");
+    const s = io("http://localhost:5003", { auth: { token: token() } });
     setSocket(s);
     s.on("connect", () => {
       s.emit("join", user._id);

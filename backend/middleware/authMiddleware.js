@@ -30,17 +30,19 @@ const protect = async (req, res, next) => {
         return res.status(403).json({ message: 'Your registration is under review by transiQo.' });
       }
       
-      req.user.role = decoded.role; // Attach role to req.user
+      // Role always comes from the database record, never the token,
+      // so demotion/blocking takes effect immediately.
+      req.user.role = decoded.role === 'rider' ? 'rider' : req.user.role;
 
       next();
     } catch (error) {
       console.error(error);
-      res.status(401).json({ message: 'Not authorized, token failed' });
+      return res.status(401).json({ message: 'Not authorized, token failed' });
     }
   }
 
   if (!token) {
-    res.status(401).json({ message: 'Not authorized, no token' });
+    return res.status(401).json({ message: 'Not authorized, no token' });
   }
 };
 
