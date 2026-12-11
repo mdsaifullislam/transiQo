@@ -1,4 +1,5 @@
 import { useState, useContext, useEffect } from 'react';
+import { API_BASE_URL } from "../config/api";
 import { useNavigate, Link, useLocation } from 'react-router-dom';
 import axios from 'axios';
 import { io } from 'socket.io-client';
@@ -25,7 +26,7 @@ const Login = () => {
   useEffect(() => {
     if (!pendingRider) return;
 
-    const s = io("http://localhost:5003");
+    const s = io(API_BASE_URL);
     s.on("connect", () => {
       s.emit("join", pendingRider.id);
       console.log("Connected to socket as pending rider:", pendingRider.id);
@@ -51,7 +52,7 @@ const Login = () => {
 
     try {
       const loginType = type === 'admin' ? 'user' : type;
-      const { data } = await axios.post('http://localhost:5003/api/auth/login', {
+      const { data } = await axios.post(`${API_BASE_URL}/api/auth/login`, {
         email,
         password,
         type: loginType,

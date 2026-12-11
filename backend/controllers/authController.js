@@ -189,11 +189,21 @@ const updateProfilePicture = async (req, res) => {
     return res.status(400).json({ message: "No image data provided" });
   }
 
-  // Validate it's a base64 image (basic check)
-  if (!profilePicture.startsWith("data:image/")) {
-    return res
-      .status(400)
-      .json({ message: "Invalid image format. Must be base64 data URI." });
+  // Raster images only (no SVG, which can carry script), base64 payload,
+  // and a hard size cap (~512 KB decoded) instead of the 10mb body limit.
+  // The frontend compressor targets well under 80 KB, so this is generous.
+  const MAX_PROFILE_PICTURE_CHARS = 700000;
+  if (
+    typeof profilePicture !== "string" ||
+    profilePicture.length > MAX_PROFILE_PICTURE_CHARS ||
+    !/^data:image\/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=\s]+$/.test(
+      profilePicture,
+    )
+  ) {
+    return res.status(400).json({
+      message:
+        "Invalid image format. Must be a base64 PNG/JPEG/WebP/GIF under 512 KB.",
+    });
   }
 
   try {

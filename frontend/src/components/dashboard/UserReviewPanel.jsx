@@ -1,4 +1,5 @@
 import { useState, useEffect } from "react";
+import { API_BASE_URL } from "../../config/api";
 import axios from "axios";
 
 const StarRow = ({ rating, size = "w-4 h-4" }) => (
@@ -25,7 +26,7 @@ const UserReviewPanel = ({ authHeaders }) => {
       setReviewsLoading(true);
       try {
         const { data } = await axios.get(
-          "http://localhost:5003/api/reviews/my",
+          `${API_BASE_URL}/api/reviews/my`,
           authHeaders(),
         );
         setReviews(data);

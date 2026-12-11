@@ -10,8 +10,10 @@ const {
   getRiderById,
 } = require("../controllers/authController");
 const { protect, rider } = require("../middleware/authMiddleware");
+const sanitizeInput = require("../middleware/sanitizeInput");
 
 const router = express.Router();
+router.use(sanitizeInput);
 
 router.post("/register/user", registerUser);
 router.post("/register/rider", registerRider);

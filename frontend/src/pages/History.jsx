@@ -1,4 +1,5 @@
 import { useState, useEffect, useContext } from "react";
+import { API_BASE_URL } from "../config/api";
 import axios from "axios";
 import { AuthContext } from "../context/AuthContext";
 import ReceiptModal from "../components/ReceiptModal";
@@ -18,7 +19,7 @@ const History = () => {
         const config = { headers: { Authorization: `Bearer ${token}` } };
 
         const { data } = await axios.get(
-          "http://localhost:5003/api/rides/history",
+          `${API_BASE_URL}/api/rides/history`,
           config,
         );
         setRides(data);

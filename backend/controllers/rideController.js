@@ -1,5 +1,6 @@
 const Ride = require("../models/Ride");
 const Rider = require("../models/Rider");
+const { parsePagination } = require("../utils/pagination");
 
 // @desc    Request a new ride
 // @route   POST /api/rides/request
@@ -49,15 +50,20 @@ const requestRide = async (req, res) => {
 // @access  Private
 const getRideHistory = async (req, res) => {
   try {
+    const { limit, skip } = parsePagination(req);
     let rides;
     if (req.user.role === "rider") {
       rides = await Ride.find({ rider: req.user._id })
         .populate("user", "name phone")
-        .sort({ createdAt: -1 });
+        .sort({ createdAt: -1 })
+        .skip(skip)
+        .limit(limit);
     } else {
       rides = await Ride.find({ user: req.user._id })
         .populate("rider", "name vehicle")
-        .sort({ createdAt: -1 });
+        .sort({ createdAt: -1 })
+        .skip(skip)
+        .limit(limit);
     }
     res.json(rides);
   } catch (error) {

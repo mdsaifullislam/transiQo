@@ -2,6 +2,7 @@ const User = require("../models/User");
 const Rider = require("../models/Rider");
 const Ride = require("../models/Ride");
 const Review = require("../models/Review");
+const { parsePagination } = require("../utils/pagination");
 
 // @desc    Get dashboard statistics for admin panel
 // @route   GET /api/admin/stats
@@ -254,7 +255,12 @@ const getAdminStats = async (req, res) => {
 // @access  Private (Admin only)
 const getUsers = async (req, res) => {
   try {
-    const users = await User.find({}).select("-password").sort({ createdAt: -1 });
+    const { limit, skip } = parsePagination(req, { defaultLimit: 100, maxLimit: 200 });
+    const users = await User.find({})
+      .select("-password -profilePicture")
+      .sort({ createdAt: -1 })
+      .skip(skip)
+      .limit(limit);
     res.json(users);
   } catch (error) {
     console.error("Error fetching users:", error);
@@ -290,7 +296,12 @@ const deleteUser = async (req, res) => {
 // @access  Private (Admin only)
 const getRiders = async (req, res) => {
   try {
-    const riders = await Rider.find({}).select("-password").sort({ createdAt: -1 });
+    const { limit, skip } = parsePagination(req, { defaultLimit: 100, maxLimit: 200 });
+    const riders = await Rider.find({})
+      .select("-password -profilePicture")
+      .sort({ createdAt: -1 })
+      .skip(skip)
+      .limit(limit);
     res.json(riders);
   } catch (error) {
     console.error("Error fetching riders:", error);
@@ -321,10 +332,13 @@ const deleteRider = async (req, res) => {
 // @access  Private (Admin only)
 const getRides = async (req, res) => {
   try {
+    const { limit, skip } = parsePagination(req, { defaultLimit: 100, maxLimit: 200 });
     const rides = await Ride.find({})
       .populate("user", "name email phone")
       .populate("rider", "name vehicle phone")
-      .sort({ createdAt: -1 });
+      .sort({ createdAt: -1 })
+      .skip(skip)
+      .limit(limit);
     res.json(rides);
   } catch (error) {
     console.error("Error fetching rides:", error);
@@ -355,11 +369,14 @@ const deleteRide = async (req, res) => {
 // @access  Private (Admin only)
 const getReviews = async (req, res) => {
   try {
+    const { limit, skip } = parsePagination(req, { defaultLimit: 100, maxLimit: 200 });
     const reviews = await Review.find({})
-      .populate("user", "name email phone role profilePicture isBlocked")
-      .populate("rider", "name email phone vehicle profilePicture isBlocked rating earnings")
+      .populate("user", "name email phone role isBlocked")
+      .populate("rider", "name email phone vehicle isBlocked rating earnings")
       .populate("ride", "pickupLocation dropoffLocation status fare")
-      .sort({ createdAt: -1 });
+      .sort({ createdAt: -1 })
+      .skip(skip)
+      .limit(limit);
     res.json(reviews);
   } catch (error) {
     console.error("Error fetching reviews:", error);

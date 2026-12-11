@@ -1,7 +1,18 @@
 import { useState, useEffect, useContext } from "react";
+import { API_BASE_URL } from "../config/api";
 import { AuthContext } from "../context/AuthContext";
 import axios from "axios";
 import ReceiptModal from "../components/ReceiptModal";
+
+// User-controlled names are interpolated into print HTML via doc.write;
+// escape them so a crafted name cannot run script in the admin browser.
+const escapeHtml = (value) =>
+  String(value ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
 
 const DEFAULT_AVATAR =
   "data:image/svg+xml;utf8,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%20100%20100%22%3E%3Crect%20width%3D%22100%22%20height%3D%22100%22%20fill%3D%22%233b82f6%22%2F%3E%3Cpath%20d%3D%22M50%2055c-11%200-30%206-30%2018v7h60v-7c0-12-19-18-30-18zm0-10c8.28%200%2015-6.72%2015-15S58.28%2015%2050%2015%2035%2021.72%2035%2030s6.72%2015%2015%2015z%22%20fill%3D%22%23ffffff%22%2F%3E%3C%2Fsvg%3E";
@@ -43,7 +54,7 @@ const Admin = () => {
     headers: { Authorization: `Bearer ${token()}` },
   });
 
-  const API_URL = "http://localhost:5003/api/admin";
+  const API_URL = `${API_BASE_URL}/api/admin`;
 
   const fetchStats = async () => {
     try {
@@ -245,9 +256,9 @@ const Admin = () => {
           hour: "2-digit",
           minute: "2-digit",
         });
-        const pass = r.user?.name || "Unknown";
-        const drv = r.rider?.name || "Unknown";
-        const fare = r.fare || 0;
+        const pass = escapeHtml(r.user?.name || "Unknown");
+        const drv = escapeHtml(r.rider?.name || "Unknown");
+        const fare = Number(r.fare) || 0;
         const systemCut = fare * 0.25;
 
         totalGross += fare;
@@ -290,7 +301,7 @@ const Admin = () => {
     doc.write(`
       <html>
         <head>
-          <title>TransiQo - ${displayMonth} Report</title>
+          <title>TransiQo - ${escapeHtml(displayMonth)} Report</title>
           <style>
             body { font-family: system-ui, -apple-system, sans-serif; padding: 40px; color: #111827; }
             .header { text-align: center; margin-bottom: 40px; }
@@ -315,7 +326,7 @@ const Admin = () => {
         <body>
           <div class="header">
             <h1 class="title">TransiQo Revenue Report</h1>
-            <p class="subtitle">Period: ${displayMonth}</p>
+            <p class="subtitle">Period: ${escapeHtml(displayMonth)}</p>
           </div>
           
           <div class="summary">

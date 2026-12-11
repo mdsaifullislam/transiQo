@@ -1,4 +1,5 @@
 import { useState, useContext } from 'react';
+import { API_BASE_URL } from "../config/api";
 import { useNavigate, Link } from 'react-router-dom';
 import axios from 'axios';
 import { AuthContext } from '../context/AuthContext';
@@ -48,7 +49,7 @@ const Register = () => {
       }
 
       const endpoint = type === 'rider' ? '/api/auth/register/rider' : '/api/auth/register/user';
-      const { data } = await axios.post(`http://localhost:5003${endpoint}`, payload);
+      const { data } = await axios.post(`${API_BASE_URL}${endpoint}`, payload);
 
       if (type === 'rider') {
         alert('Registration submitted successfully! Your account is under review by transiQo. You can log in once approved.');

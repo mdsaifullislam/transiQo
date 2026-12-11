@@ -1,4 +1,5 @@
 import React, { useState, useContext, useEffect, useRef } from "react";
+import { API_BASE_URL } from "../config/api";
 import { AuthContext } from "../context/AuthContext";
 import axios from "axios";
 import { io } from "socket.io-client";
@@ -70,7 +71,7 @@ const Dashboard = () => {
   // Socket setup
   useEffect(() => {
     if (!user) return;
-    const s = io("http://localhost:5003");
+    const s = io(API_BASE_URL);
     setSocket(s);
     s.on("connect", () => {
       s.emit("join", user._id);
@@ -106,7 +107,7 @@ const Dashboard = () => {
         if (d.riderId) {
           try {
             const { data: riderData } = await axios.get(
-              `http://localhost:5003/api/auth/rider/${d.riderId}`,
+              `${API_BASE_URL}/api/auth/rider/${d.riderId}`,
               authHeaders(),
             );
             setRiderInfo(riderData);
@@ -165,9 +166,9 @@ const Dashboard = () => {
     const load = async () => {
       try {
         const [ridesRes, reviewsRes] = await Promise.all([
-          axios.get("http://localhost:5003/api/rides/history", authHeaders()),
+          axios.get(`${API_BASE_URL}/api/rides/history`, authHeaders()),
           user?.role === "rider"
-            ? axios.get("http://localhost:5003/api/reviews/my", authHeaders())
+            ? axios.get(`${API_BASE_URL}/api/reviews/my`, authHeaders())
             : Promise.resolve({ data: [] }),
         ]);
 
@@ -257,7 +258,7 @@ const Dashboard = () => {
         // Auto-cancel on the backend
         try {
           await axios.put(
-            `http://localhost:5003/api/rides/${rideId}/status`,
+            `${API_BASE_URL}/api/rides/${rideId}/status`,
             { status: "cancelled" },
             authHeaders(),
           );
@@ -282,7 +283,7 @@ const Dashboard = () => {
         duration: routeInfo.duration,
         fare: parseFloat(fare),
       };
-      const { data } = await axios.post("http://localhost:5003/api/rides/request", payload, authHeaders());
+      const { data } = await axios.post(`${API_BASE_URL}/api/rides/request`, payload, authHeaders());
       setActiveRideId(data._id);
       setBookingStatus("Ride requested! Waiting for a driver...");
       socket?.emit("rideRequest", {
@@ -307,7 +308,7 @@ const Dashboard = () => {
     setRequestExpired(false);
     try {
       await axios.put(
-        `http://localhost:5003/api/rides/${activeRideId}/status`,
+        `${API_BASE_URL}/api/rides/${activeRideId}/status`,
         { status: "cancelled" },
         authHeaders(),
       );
@@ -329,7 +330,7 @@ const Dashboard = () => {
     try {
       const newStatus = !isOnline;
       await axios.put(
-        "http://localhost:5003/api/auth/rider/status",
+        `${API_BASE_URL}/api/auth/rider/status`,
         { isOnline: newStatus },
         authHeaders(),
       );
@@ -346,7 +347,7 @@ const Dashboard = () => {
     if (!rideToAccept) return;
     try {
       await axios.put(
-        `http://localhost:5003/api/rides/${rideToAccept._id}/status`,
+        `${API_BASE_URL}/api/rides/${rideToAccept._id}/status`,
         { status: "accepted" },
         authHeaders(),
       );
@@ -374,7 +375,7 @@ const Dashboard = () => {
     if (!activeRide) return;
     try {
       const { data } = await axios.put(
-        `http://localhost:5003/api/rides/${activeRide._id}/status`,
+        `${API_BASE_URL}/api/rides/${activeRide._id}/status`,
         { status: "started" },
         authHeaders(),
       );
@@ -398,7 +399,7 @@ const Dashboard = () => {
     if (!activeRide) return;
     try {
       await axios.put(
-        `http://localhost:5003/api/rides/${activeRide._id}/status`,
+        `${API_BASE_URL}/api/rides/${activeRide._id}/status`,
         { status: "completed" },
         authHeaders(),
       );
@@ -418,7 +419,7 @@ const Dashboard = () => {
     if (!activeRide) return;
     try {
       await axios.put(
-        `http://localhost:5003/api/rides/${activeRide._id}/payment`,
+        `${API_BASE_URL}/api/rides/${activeRide._id}/payment`,
         {},
         authHeaders(),
       );
@@ -437,7 +438,7 @@ const Dashboard = () => {
     if (!completedRideId) return;
     try {
       await axios.post(
-        "http://localhost:5003/api/reviews",
+        `${API_BASE_URL}/api/reviews`,
         {
           rideId: completedRideId,
           rating: reviewData.rating,
