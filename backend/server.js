@@ -151,10 +151,21 @@ io.on("connection", (socket) => {
     const target = String(room || "");
     if (target === me) return socket.join(target);
     if (target === "riders" && socket.user.role === "rider") {
-      return socket.join("riders");
+      // Pool membership requires currently-online (reloaded, not the
+      // handshake snapshot) so offline riders stop receiving
+      // passenger PII broadcasts.
+      const rider = await Rider.findById(me).select("isOnline isBlocked isApproved");
+      if (rider && rider.isOnline && !rider.isBlocked && rider.isApproved) {
+        return socket.join("riders");
+      }
+      return;
     }
     if (await rideForParty(socket, target)) return socket.join(target);
     // Anything else is silently ignored.
+  });
+
+  socket.on("leave", (room) => {
+    if (String(room || "") === "riders") socket.leave("riders");
   });
 
   // Passenger broadcasts their own requested ride to the riders pool.
@@ -175,7 +186,7 @@ io.on("connection", (socket) => {
   // Assigned rider notifies the passenger that they accepted.
   socket.on("rideAccepted", async (data) => {
     const found = await rideForParty(socket, data?.rideId);
-    if (!found || !found.isRider) return;
+    if (!found || !found.isRider || !["accepted", "arrived"].includes(found.ride.status)) return;
     const { ride } = found;
     const rider = socket.user.account;
     io.to(String(ride.user)).emit("rideAccepted", {
@@ -244,10 +255,10 @@ io.on("connection", (socket) => {
   // Assigned rider broadcasts live location to the passenger + ride room.
   socket.on("updateLocation", async (data) => {
     const found = await rideForParty(socket, data?.rideId);
-    if (!found || !found.isRider) return;
+    if (!found || !found.isRider || !["accepted", "arrived", "started"].includes(found.ride.status)) return;
     const { lat, lng } = data.location || {};
-    if (!Number.isFinite(Number(lat)) || !Number.isFinite(Number(lng))) return;
-    const location = { lat: Number(lat), lng: Number(lng) };
+    if (typeof lat !== "number" || typeof lng !== "number" || !Number.isFinite(lat) || !Number.isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180) return;
+    const location = { lat, lng };
     io.to(String(found.ride._id)).emit("riderLocationUpdated", location);
     io.to(String(found.ride.user)).emit("riderLocationUpdated", location);
   });

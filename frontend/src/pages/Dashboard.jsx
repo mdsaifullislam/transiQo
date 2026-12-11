@@ -335,7 +335,7 @@ const Dashboard = () => {
       );
       setIsOnline(newStatus);
       if (updateUser) updateUser({ isOnline: newStatus });
-      if (socket && newStatus) socket.emit("join", "riders");
+      if (socket) socket.emit(newStatus ? "join" : "leave", "riders");
       if (!newStatus) setIncomingRequests([]);
     } catch (e) {
       alert("Error: " + (e.response?.data?.message || e.message));
