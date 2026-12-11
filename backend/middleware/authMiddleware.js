@@ -9,7 +9,9 @@ const protect = async (req, res, next) => {
     try {
       token = req.headers.authorization.split(' ')[1];
 
-      const decoded = jwt.verify(token, process.env.JWT_SECRET);
+      const decoded = jwt.verify(token, process.env.JWT_SECRET, {
+        algorithms: ['HS256'],
+      });
 
       // Check if user or rider
       if (decoded.role === 'rider') {
@@ -30,18 +32,22 @@ const protect = async (req, res, next) => {
         return res.status(403).json({ message: 'Your registration is under review by transiQo.' });
       }
       
-      req.user.role = decoded.role; // Attach role to req.user
+      // Role comes from the DB record, not the token, so demoting an
+      // admin takes effect immediately instead of at token expiry.
+      // Riders live in their own collection without an admin role.
+      req.user.role = decoded.role === 'rider' ? 'rider' : req.user.role;
 
-      next();
+      return next();
     } catch (error) {
       console.error(error);
-      res.status(401).json({ message: 'Not authorized, token failed' });
+      return res.status(401).json({ message: 'Not authorized, token failed' });
     }
   }
 
   if (!token) {
-    res.status(401).json({ message: 'Not authorized, no token' });
+    return res.status(401).json({ message: 'Not authorized, no token' });
   }
+  return undefined;
 };
 
 const admin = (req, res, next) => {

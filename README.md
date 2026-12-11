@@ -27,7 +27,7 @@
 - Admin dashboard with platform-wide statistics.
 - User and rider management.
 - Ride oversight and monitoring.
-- Auto-seeded admin account on first startup.
+- Admin account seeded only when explicitly opted in via env (see Backend Setup).
 
 ### ⚡ Platform Highlights
 
@@ -122,9 +122,10 @@ node server.js
 
 The backend runs on `http://localhost:5003` by default.
 
-> 🔑 **Auto-seeded Admin Account** — On first startup, an admin account is automatically created:
-> - **Email:** `admin@transiqo.com`
-> - **Password:** `admin123`
+> 🔑 **Admin account (opt-in)** — no admin is created by default and there is no
+> published default password. To seed one on startup set in `backend/.env`:
+> `SEED_ADMIN=true`, `ADMIN_PASSWORD=<a strong password, min 10 characters>`,
+> and optionally `ADMIN_EMAIL`. Rotate any previously seeded admin password.
 
 ---
 
@@ -217,7 +218,7 @@ The frontend is served by Vite at `http://localhost:5173`.
 ## 📝 Notes
 
 - The `transiQo_user` key in `localStorage` stores the authenticated session on the frontend.
-- The backend auto-seeds an admin user on first run if one does not already exist.
+- The backend seeds an admin user only when `SEED_ADMIN=true` and `ADMIN_PASSWORD` are set.
 - All passwords are hashed using bcrypt before being stored in MongoDB.
 - The frontend communicates with the backend via Axios (REST) and Socket.IO (real-time).
 

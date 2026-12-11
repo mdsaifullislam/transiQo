@@ -9,10 +9,12 @@ const reviewSchema = new mongoose.Schema(
     },
     user: {
       type: mongoose.Schema.Types.ObjectId,
+      required: true,
       ref: 'User',
     },
     rider: {
       type: mongoose.Schema.Types.ObjectId,
+      required: true,
       ref: 'Rider',
     },
     rating: {
@@ -23,6 +25,8 @@ const reviewSchema = new mongoose.Schema(
     },
     comment: {
       type: String,
+      trim: true,
+      maxlength: 1000,
     },
     reviewBy: {
       type: String,
@@ -34,6 +38,11 @@ const reviewSchema = new mongoose.Schema(
     timestamps: true,
   }
 );
+
+// One review per ride per side (#7). NOTE: if duplicate reviews
+// already exist in the database this index will fail to build until
+// they are removed -- check for duplicates before deploying.
+reviewSchema.index({ ride: 1, reviewBy: 1 }, { unique: true });
 
 const Review = mongoose.model('Review', reviewSchema);
 module.exports = Review;
